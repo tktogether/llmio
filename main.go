@@ -83,7 +83,23 @@ func main() {
 	// freelist 计数（一次 pragma，不带锁）。与上面两个一样挂在这里而不是 init()。
 	service.StartLogReclaimScheduler(context.Background())
 
-	router := gin.Default()
+	trustedProxies := middleware.LoadTrustedProxies()
+	authRateLimit := middleware.LoadAuthRateLimitConfig()
+	router := gin.New()
+	// 客户端 IP 归一化必须排在 Logger、Recovery 之前：访问日志、ChatLog 与
+	// 失败鉴权限流都要读到同一份由 Gin 解析后的 ClientIP。
+	router.Use(middleware.MergeClientIPHeaders())
+	router.Use(gin.Logger(), gin.Recovery())
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		slog.Error("failed to apply trusted proxies, disabling forwarded headers", "error", err)
+		if disableErr := router.SetTrustedProxies(nil); disableErr != nil {
+			slog.Error("failed to disable trusted proxies", "error", disableErr)
+		}
+	}
+	slog.Info("admin auth protection configured",
+		"limit", authRateLimit.Limit,
+		"window", authRateLimit.Window.String(),
+		"trusted_proxies", middleware.FormatTrustedProxies(trustedProxies))
 	// gzip压缩。"/p/" 必须带尾斜杠：排除列表是前缀匹配，裸 "/p" 会把 /providers
 	// 等 SPA 路由的压缩也一并关掉。
 	router.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{"/openai", "/anthropic", "/gemini", "/v1", "/p/"})))
@@ -93,11 +109,22 @@ func main() {
 	setwebui(router)
 
 	token := env.GetWithDefault("TOKEN", "")
+	allowAdminTokenInference := middleware.LoadAllowAdminTokenInference()
+	if token == "" {
+		slog.Warn("TOKEN is not set; management API and inference endpoints are unauthenticated, R1 and R2 protections are inactive")
+	} else {
+		service.WarnIfAdminTokenRegisteredAsAuthKey(context.Background(), token)
+	}
+	authConfig := middleware.AuthConfig{
+		AdminToken:               token,
+		AllowAdminTokenInference: allowAdminTokenInference,
+	}
+	slog.Info("admin token inference policy loaded", "allow_admin_token_inference", allowAdminTokenInference)
 
-	authOpenAI := middleware.AuthOpenAI(token)
-	authAnthropic := middleware.AuthAnthropic(token)
-	authGemini := middleware.AuthGemini(token)
-	authDedicated := middleware.AuthDedicated(token)
+	authOpenAI := middleware.AuthOpenAI(authConfig)
+	authAnthropic := middleware.AuthAnthropic(authConfig)
+	authGemini := middleware.AuthGemini(authConfig)
+	authDedicated := middleware.AuthDedicated(authConfig)
 
 	// openai
 	openai := router.Group("/openai")
@@ -154,7 +181,9 @@ func main() {
 		v1.POST("/messages/count_tokens", authAnthropic, handler.CountTokens)
 	}
 
-	api := router.Group("/api", middleware.Auth(token))
+	api := router.Group("/api",
+		middleware.AdminAuthRateLimit(authRateLimit.Limit, authRateLimit.Window),
+		middleware.Auth(token))
 	{
 		// Analytics aggregation. 单端点覆盖时间序列、多维下钻、延迟分布与错误分析，
 		// 保证一次请求对应一个时间切片（见 handler/stats.go 的说明）。
