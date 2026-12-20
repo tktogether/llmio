@@ -83,7 +83,19 @@ func main() {
 	// freelist 计数（一次 pragma，不带锁）。与上面两个一样挂在这里而不是 init()。
 	service.StartLogReclaimScheduler(context.Background())
 
-	router := gin.Default()
+	trustedProxies := middleware.LoadTrustedProxies()
+	router := gin.New()
+	// 客户端 IP 归一化必须排在 Logger、Recovery 之前：访问日志、ChatLog 与
+	// 失败鉴权限流都要读到同一份由 Gin 解析后的 ClientIP。
+	router.Use(middleware.MergeClientIPHeaders())
+	router.Use(gin.Logger(), gin.Recovery())
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
+		slog.Error("failed to apply trusted proxies, disabling forwarded headers", "error", err)
+		if disableErr := router.SetTrustedProxies(nil); disableErr != nil {
+			slog.Error("failed to disable trusted proxies", "error", disableErr)
+		}
+	}
+	slog.Info("trusted proxies configured", "trusted_proxies", middleware.FormatTrustedProxies(trustedProxies))
 	// gzip压缩。"/p/" 必须带尾斜杠：排除列表是前缀匹配，裸 "/p" 会把 /providers
 	// 等 SPA 路由的压缩也一并关掉。
 	router.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{"/openai", "/anthropic", "/gemini", "/v1", "/p/"})))
