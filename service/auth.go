@@ -137,13 +137,9 @@ func KeyUpdate(keyID uint, usedAt time.Time) {
 func backgroundFlush() {
 	for range time.Tick(10 * time.Second) {
 		ctx := context.Background()
-		// 测试或启动早期 models.DB 可能尚未就绪；gorm 在 nil 接收者上会 panic，
-		// 不能只依赖 Update 返回 error。
-		db := models.DB
-		if db == nil {
-			continue
-		}
 		mu.Lock()
+		// 测试或启动早期 models.DB 可能尚未就绪；gorm 在 nil 接收者上会 panic，
+		// 不能只依赖 Update 返回 error。keyUpdateDB 在 KeyUpdate 时捕获。
 		db := keyUpdateDB
 		if db == nil {
 			mu.Unlock()
