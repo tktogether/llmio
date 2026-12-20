@@ -308,7 +308,7 @@ func setupDedicatedRoute(t *testing.T, authHeader string) *dedicatedFixture {
 // testAuth 直接复用 middleware.AuthDedicated：真实实现保证测试与线上一致
 // （/p 组线上挂的就是它，x-api-key 优先、回落 Bearer）。
 func testAuth(adminToken string) gin.HandlerFunc {
-	return middleware.AuthDedicated(adminToken)
+	return middleware.AuthDedicated(middleware.AuthConfig{AdminToken: adminToken, AllowAdminTokenInference: true})
 }
 
 // disabledAuth 模拟"未携带凭据"的 401 拦截。

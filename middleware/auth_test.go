@@ -39,6 +39,14 @@ func setupTestDB(t *testing.T) (*gorm.DB, func()) {
 	return db, cleanup
 }
 
+func allowInference(adminToken string) AuthConfig {
+	return AuthConfig{AdminToken: adminToken, AllowAdminTokenInference: true}
+}
+
+func disallowInference(adminToken string) AuthConfig {
+	return AuthConfig{AdminToken: adminToken, AllowAdminTokenInference: false}
+}
+
 func TestCheckAuthKey_EmptyAdminToken(t *testing.T) {
 	// Setup test database
 	_, cleanup := setupTestDB(t)
@@ -53,7 +61,7 @@ func TestCheckAuthKey_EmptyAdminToken(t *testing.T) {
 	c.Request = req
 
 	// Test with empty admin token
-	checkAuthKey(c, "", "")
+	checkAuthKey(c, "", AuthConfig{})
 
 	// Should not abort and set AllowAllModel to true
 	if c.IsAborted() {
@@ -86,7 +94,7 @@ func TestCheckAuthKey_AdminTokenMatch(t *testing.T) {
 	adminToken := "secret-admin-token"
 
 	// Test with matching admin token
-	checkAuthKey(c, adminToken, adminToken)
+	checkAuthKey(c, adminToken, allowInference(adminToken))
 
 	// Should not abort and set AllowAllModel to true
 	if c.IsAborted() {
@@ -120,7 +128,7 @@ func TestCheckAuthKey_EmptyKey(t *testing.T) {
 	adminToken := "admin-token"
 
 	// Test with empty key but admin token is set
-	checkAuthKey(c, "", adminToken)
+	checkAuthKey(c, "", allowInference(adminToken))
 
 	// Should abort with Unauthorized status
 	if !c.IsAborted() {
@@ -162,7 +170,7 @@ func TestCheckAuthKey_ValidAuthKey_AllowAll(t *testing.T) {
 	}
 
 	// Test with valid auth key
-	checkAuthKey(c, "test-key-456", "admin-token")
+	checkAuthKey(c, "test-key-456", allowInference("admin-token"))
 
 	// Should not abort
 	if c.IsAborted() {
@@ -225,7 +233,7 @@ func TestCheckAuthKey_ValidAuthKey_RequireModel(t *testing.T) {
 	}
 
 	// Test with valid auth key
-	checkAuthKey(c, "test-key-789", "admin-token")
+	checkAuthKey(c, "test-key-789", allowInference("admin-token"))
 
 	// Should not abort
 	if c.IsAborted() {
@@ -289,7 +297,7 @@ func TestCheckAuthKey_InvalidKey(t *testing.T) {
 	}
 
 	// Test with invalid key
-	checkAuthKey(c, "invalid-key", "admin-token")
+	checkAuthKey(c, "invalid-key", allowInference("admin-token"))
 
 	// Should abort with Unauthorized status
 	if !c.IsAborted() {
@@ -329,7 +337,7 @@ func TestCheckAuthKey_DisabledKey(t *testing.T) {
 	}
 
 	// Test with disabled key
-	checkAuthKey(c, "disabled-key", "admin-token")
+	checkAuthKey(c, "disabled-key", allowInference("admin-token"))
 
 	// Should abort with Unauthorized status
 	if !c.IsAborted() {
@@ -372,7 +380,7 @@ func TestCheckAuthKey_ExpiredKey(t *testing.T) {
 	}
 
 	// Test with expired key
-	checkAuthKey(c, "expired-key", "admin-token")
+	checkAuthKey(c, "expired-key", allowInference("admin-token"))
 
 	// Should abort with Unauthorized status
 	if !c.IsAborted() {
@@ -415,7 +423,7 @@ func TestCheckAuthKey_NotExpiredKey(t *testing.T) {
 	}
 
 	// Test with not expired key
-	checkAuthKey(c, "valid-key", "admin-token")
+	checkAuthKey(c, "valid-key", allowInference("admin-token"))
 
 	// Should not abort
 	if c.IsAborted() {
@@ -458,7 +466,7 @@ func TestCheckAuthKey_NilExpiry(t *testing.T) {
 	}
 
 	// Test with never expire key
-	checkAuthKey(c, "never-expire-key", "admin-token")
+	checkAuthKey(c, "never-expire-key", allowInference("admin-token"))
 
 	// Should not abort
 	if c.IsAborted() {
@@ -506,7 +514,7 @@ func TestAuthAnthropic_HeaderForms(t *testing.T) {
 			}
 			c.Request = req
 
-			AuthAnthropic(admin)(c)
+			AuthAnthropic(allowInference(admin))(c)
 
 			if got := !c.IsAborted(); got != tc.wantOK {
 				t.Fatalf("放行=%v，期望 %v（响应：%s）", got, tc.wantOK, rec.Body.String())
@@ -555,7 +563,7 @@ func TestAuthDedicated_HeaderForms(t *testing.T) {
 			}
 			c.Request = req
 
-			AuthDedicated(admin)(c)
+			AuthDedicated(allowInference(admin))(c)
 
 			if got := !c.IsAborted(); got != tc.wantOK {
 				t.Fatalf("放行=%v，期望 %v（响应：%s）", got, tc.wantOK, rec.Body.String())
@@ -593,7 +601,7 @@ func TestAuthAnthropic_BearerAuthKey(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-llmio-claude-code")
 	c.Request = req
 
-	AuthAnthropic("admin-token")(c)
+	AuthAnthropic(allowInference("admin-token"))(c)
 
 	if c.IsAborted() {
 		t.Fatalf("Authorization: Bearer 携带 AuthKey 时不该被拒：%s", rec.Body.String())
@@ -619,7 +627,7 @@ func TestAuthOpenAI_BearerUnchanged(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer admin-token")
 	c.Request = req
 
-	AuthOpenAI("admin-token")(c)
+	AuthOpenAI(allowInference("admin-token"))(c)
 
 	if c.IsAborted() {
 		t.Fatalf("OpenAI 侧的 Bearer 一直是认的，不该被拒：%s", rec.Body.String())
@@ -652,6 +660,9 @@ func TestCheckAuthKey_BusyDBIsNotUnauthorized(t *testing.T) {
 	}
 	models.DB = db
 	defer func() { models.DB = nil }()
+	if sqlDB, err := db.DB(); err == nil {
+		defer sqlDB.Close()
+	}
 
 	// 另一条连接持 EXCLUSIVE：读者必撞 SQLITE_BUSY。
 	locker, err := sql.Open("sqlite", path)
@@ -669,7 +680,7 @@ func TestCheckAuthKey_BusyDBIsNotUnauthorized(t *testing.T) {
 	c, _ := gin.CreateTestContext(r)
 	c.Request = httptest.NewRequest("POST", "/", nil)
 
-	checkAuthKey(c, "busy-test-key", "admin-token")
+	checkAuthKey(c, "busy-test-key", allowInference("admin-token"))
 
 	if !c.IsAborted() {
 		t.Error("expected request to be aborted")
@@ -703,6 +714,9 @@ func TestCheckAuthKey_RetriesInstantBusy(t *testing.T) {
 	}
 	models.DB = db
 	defer func() { models.DB = nil }()
+	if sqlDB, err := db.DB(); err == nil {
+		defer sqlDB.Close()
+	}
 
 	locker, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -727,7 +741,7 @@ func TestCheckAuthKey_RetriesInstantBusy(t *testing.T) {
 	c, _ := gin.CreateTestContext(r)
 	c.Request = httptest.NewRequest("POST", "/", nil)
 
-	checkAuthKey(c, "retry-test-key", "admin-token")
+	checkAuthKey(c, "retry-test-key", allowInference("admin-token"))
 	<-released
 
 	if c.IsAborted() {
@@ -754,13 +768,16 @@ func TestCheckAuthKey_OtherDBErrorIsInternalServerError(t *testing.T) {
 	}
 	models.DB = db
 	defer func() { models.DB = nil }()
+	if sqlDB, err := db.DB(); err == nil {
+		defer sqlDB.Close()
+	}
 
 	r := httptest.NewRecorder()
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(r)
 	c.Request = httptest.NewRequest("POST", "/", nil)
 
-	checkAuthKey(c, "any-key", "admin-token")
+	checkAuthKey(c, "any-key", allowInference("admin-token"))
 
 	if !c.IsAborted() {
 		t.Error("expected request to be aborted")
