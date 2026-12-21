@@ -123,7 +123,7 @@ func KeyUpdate(keyID uint, usedAt time.Time) {
 		Count:  updateCounts[keyID].Count + 1,
 		UsedAt: usedAt,
 	}
-	if keyUpdateDB == nil {
+	if models.DB != nil {
 		keyUpdateDB = models.DB
 	}
 	mu.Unlock()
@@ -134,26 +134,32 @@ func KeyUpdate(keyID uint, usedAt time.Time) {
 	})
 }
 
+func flushKeyUpdates(ctx context.Context) {
+	mu.Lock()
+	// 测试或启动早期 models.DB 可能尚未就绪；gorm 在 nil 接收者上会 panic，
+	// 不能只依赖 Update 返回 error。keyUpdateDB 在 KeyUpdate 时捕获。
+	db := keyUpdateDB
+	if db == nil || len(updateCounts) == 0 {
+		mu.Unlock()
+		return
+	}
+	// 先交换出待写快照再释放互斥锁，避免数据库慢写入或撞锁期间阻塞鉴权路径同步入队。
+	pending := updateCounts
+	updateCounts = make(map[uint]KeyUpdateItem)
+	mu.Unlock()
+
+	for keyID, item := range pending {
+		if err := db.Model(&models.AuthKey{}).WithContext(ctx).Where("id = ?", keyID).Updates(map[string]any{
+			"usage_count":  gorm.Expr("usage_count + ?", item.Count),
+			"last_used_at": item.UsedAt,
+		}).Error; err != nil {
+			slog.Error("Failed to update auth key usage count", "error", err)
+		}
+	}
+}
+
 func backgroundFlush() {
 	for range time.Tick(10 * time.Second) {
-		ctx := context.Background()
-		mu.Lock()
-		// 测试或启动早期 models.DB 可能尚未就绪；gorm 在 nil 接收者上会 panic，
-		// 不能只依赖 Update 返回 error。keyUpdateDB 在 KeyUpdate 时捕获。
-		db := keyUpdateDB
-		if db == nil {
-			mu.Unlock()
-			continue
-		}
-		for keyID, item := range updateCounts {
-			if err := db.Model(&models.AuthKey{}).WithContext(ctx).Where("id = ?", keyID).Updates(map[string]any{
-				"usage_count":  gorm.Expr(fmt.Sprintf("usage_count + %d", item.Count)),
-				"last_used_at": item.UsedAt,
-			}).Error; err != nil {
-				slog.Error("Failed to update auth key usage count", "error", err)
-			}
-		}
-		updateCounts = make(map[uint]KeyUpdateItem) // 清空计数
-		mu.Unlock()
+		flushKeyUpdates(context.Background())
 	}
 }
